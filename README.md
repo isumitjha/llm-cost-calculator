@@ -61,6 +61,24 @@ Records without `created` are counted under `(none)`. In scripts, run `set -o pi
 
 The values of the field are printed as row names, so pick one that is safe to share. Only strings and whole numbers are used: a field that holds an object or a list stops the run instead of being printed, and fields that hold the prompt in common API shapes (`input`, `instructions`, `messages`, `prompt`, `system`) are refused. Values are compared as text, so `7` and `"7"` share a row, as do a missing field and the string `"(none)"`; a value `total` gets a row of its own above the total, which is always the last row.
 
+### JSON
+
+`--json` prints the same report as JSON for scripts and dashboards, with the same exit codes. Costs are exact decimal strings, not rounded numbers:
+
+```console
+$ llm-cost --rates rates.toml --json responses.jsonl | jq .total
+{
+  "requests": 2310,
+  "input": 8908915,
+  "cached_input": 1787344,
+  "cache_write": 222000,
+  "output": 1122433,
+  "cost": "27.4314804"
+}
+```
+
+The object has `as_of`, `currency`, `group_by` (`"model"`, or the `--group-by` field), `rows` and `total`. Each row has a `name` and the same counts and cost as `total`.
+
 ### In CI
 
 `--max-cost` fails the run when the total is above a budget, in the rate card's currency, so a test suite that suddenly uses far more tokens does not go unnoticed:
@@ -123,7 +141,7 @@ Only token counts are priced. Rates that depend on more than the kind of token, 
 - Only `model`, the token counts under `usage` and the value of the `--group-by` field are kept from each record. Everything else on the line, such as prompts and completions, is never stored or printed.
 - Errors name the file and line number, never the line's content, since logs can contain prompts and secrets.
 - The values of the field passed to `--group-by` are printed, whatever text they hold. Objects, lists and fields that hold the prompt in common API shapes are refused.
-- Model names and `--group-by` values are printed with control characters removed, so a log cannot send escape codes to your terminal.
+- Model names and `--group-by` values are printed with control characters removed (escaped in JSON), so a log cannot send escape codes to your terminal.
 - Input is read one line at a time, so memory use grows with the number of models and rows and with the longest line, not with the size of the logs.
 
 ## Development
@@ -135,10 +153,6 @@ uv run pytest
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
-
-## Roadmap
-
-- JSON output
 
 ## License
 

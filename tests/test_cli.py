@@ -478,3 +478,61 @@ def test_group_by_values_are_printed_without_control_characters(tmp_path, capsys
 def test_group_by_needs_a_field_that_holds_no_prompts(capsys, name, problem):
     code, out, err = run(capsys, "--rates", RATES, "--group-by", name, *USAGE)
     assert (code, out) == (2, "") and err.endswith(f"argument --group-by: {problem}\n")
+
+
+def test_json_output_has_exact_costs(capsys):
+    code, out, err = run(capsys, "--rates", RATES, "--json", *USAGE)
+    assert (code, err) == (0, "")
+    assert json.loads(out) == {
+        "as_of": "2026-01-01",
+        "currency": "USD",
+        "group_by": "model",
+        "rows": [
+            {
+                "name": "example-large",
+                "requests": 2,
+                "input": 3319,
+                "cached_input": 6000,
+                "cache_write": 6000,
+                "output": 1233,
+                "cost": "0.20851",
+            },
+            {
+                "name": "example-small",
+                "requests": 3,
+                "input": 3169,
+                "cached_input": 1536,
+                "cache_write": 0,
+                "output": 1711,
+                "cost": "0.0101666",
+            },
+        ],
+        "total": {
+            "requests": 5,
+            "input": 6488,
+            "cached_input": 7536,
+            "cache_write": 6000,
+            "output": 2944,
+            "cost": "0.2186766",
+        },
+    }
+
+
+def test_json_output_keeps_exit_codes_and_escapes_names(tmp_path, capsys):
+    records = [
+        {"model": "example-small", "usage": {"input_tokens": 300}, "job": "a\u001b[2J\u009b"},
+        {"model": "example-small", "usage": {"input_tokens": 100_000_000}, "job": "b"},
+    ]
+    lines = "".join(json.dumps(line) + "\n" for line in records)
+    usage = write(tmp_path, "usage.jsonl", lines)
+    args = ["--json", "--group-by", "job", "--max-cost", "100", usage]
+    code, out, err = run(capsys, "--rates", RATES, *args)
+    assert (code, err) == (3, "llm-cost: total 100.0003 USD is over --max-cost 100 USD\n")
+    assert "\x1b" not in out and "\x9b" not in out
+    report = json.loads(out)
+    assert report["group_by"] == "job"
+    rows = [(row["name"], row["cost"]) for row in report["rows"]]
+    assert rows == [("a\u001b[2J\u009b", "0.0003"), ("b", "100")]
+    assert report["total"]["cost"] == "100.0003"
+    code, out, _ = run(capsys, "--rates", RATES, "--json", write(tmp_path, "x.jsonl", record("x")))
+    assert (code, out) == (1, "")

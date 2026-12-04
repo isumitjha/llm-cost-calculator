@@ -8,6 +8,7 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 - `--max-cost AMOUNT` exits with status 3 when the total is above a budget, for CI. The report is still printed.
 - `--group-by FIELD` prints one row per value of a record field, such as a day, job or team, instead of one per model. Dotted names reach into objects. The values are printed; fields that hold the prompt in common API shapes are refused.
+- `--json` prints the report as JSON, with exact costs as decimal strings and the same exit codes.
 
 ## [0.1.0]
 
