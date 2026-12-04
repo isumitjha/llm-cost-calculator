@@ -35,6 +35,9 @@ COLUMNS = {
 # Adding and multiplying never round at this precision, so amounts stay exact until display.
 EXACT = Context(prec=MAX_PREC, Emax=MAX_EMAX, Emin=MIN_EMIN)
 DISPLAY = Decimal("0.0001")
+MISSING = "(none)"
+# Fields that hold the prompt in common API request and response shapes.
+PROMPTS = {"input", "instructions", "messages", "prompt", "system"}
 
 
 class InvalidRecord(ValueError):
@@ -89,11 +92,17 @@ def load_rates(path: Path) -> Rates:
     return Rates(currency, as_of, prices)
 
 
-def count(usage: dict, *path: str) -> int:
-    """The token count at `path` in `usage`. A missing or null count is 0."""
-    value: object = usage
+def lookup(data: dict, path: Iterable[str]) -> object:
+    """The value at `path` in nested objects, or None if any part of it is missing."""
+    value: object = data
     for key in path:
         value = value.get(key) if isinstance(value, dict) else None
+    return value
+
+
+def count(usage: dict, *path: str) -> int:
+    """The token count at `path` in `usage`. A missing or null count is 0."""
+    value = lookup(usage, path)
     if value is None:
         return 0
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < 10**18:
@@ -129,8 +138,19 @@ def tokens(usage: dict) -> Counter[str]:
     )
 
 
-def parse(line: str) -> tuple[str, Counter[str]]:
-    """The model name and token counts of one record. Nothing else from the line is kept."""
+def group(record: dict, field: str) -> str:
+    """The value of `field` as a row name. Dots reach into objects, as in metadata.team."""
+    value = lookup(record, field.split("."))
+    if value is None:
+        return MISSING
+    if isinstance(value, bool) or not isinstance(value, str | int):
+        # Objects and lists, such as the messages of a request, can hold prompt text.
+        raise InvalidRecord(f"{field} is not a string or a whole number")
+    return str(value)
+
+
+def parse(line: str, group_by: str | None = None) -> tuple[str, str, Counter[str]]:
+    """The row name, model and token counts of one record. Nothing else from the line is kept."""
     try:
         record = json.loads(line)
     except (ValueError, RecursionError):
@@ -142,17 +162,22 @@ def parse(line: str) -> tuple[str, Counter[str]]:
         raise InvalidRecord("no model name")
     if not isinstance(usage, dict):
         raise InvalidRecord("no usage object")
-    return model, tokens(usage)
+    return (group(record, group_by) if group_by else model), model, tokens(usage)
 
 
-def tally(name: str, lines: Iterable[bytes], totals: defaultdict[str, Counter[str]]) -> None:
-    """Add each record's token counts to its model's totals, one line at a time."""
+def tally(
+    name: str,
+    lines: Iterable[bytes],
+    totals: defaultdict[tuple[str, str], Counter[str]],
+    group_by: str | None,
+) -> None:
+    """Add each record's token counts to the totals for its row and model, one line at a time."""
     for number, line in enumerate(lines, 1):
         try:
             text = line.decode("utf-8-sig")
             if text.strip():
-                model, counts = parse(text)
-                totals[model].update(counts)
+                key, model, counts = parse(text, group_by)
+                totals[key, model].update(counts)
         except UnicodeDecodeError:
             raise InvalidRecord(f"{name}:{number}: not UTF-8 text") from None
         except InvalidRecord as exc:
@@ -201,14 +226,19 @@ def table(rows: list[list[str]]) -> list[str]:
     ]
 
 
-def report(totals: dict[str, Counter[str]], rates: Rates) -> str:
-    rows = [["model", *COLUMNS.values(), "cost"]]
-    for model, counts in sorted(totals.items()):
-        cells = [f"{counts[key]:,}" for key in COLUMNS]
-        rows.append([printable(model), *cells, money(cost([(model, counts)], rates))])
-    overall = sum(totals.values(), Counter())
-    cells = [f"{overall[key]:,}" for key in COLUMNS]
-    rows.append(["total", *cells, money(cost(totals.items(), rates))])
+def row(name: str, totals: list[tuple[str, Counter[str]]], rates: Rates) -> list[str]:
+    counts = sum((model_counts for _, model_counts in totals), Counter())
+    return [name, *(f"{counts[key]:,}" for key in COLUMNS), money(cost(totals, rates))]
+
+
+def report(totals: dict[tuple[str, str], Counter[str]], rates: Rates, label: str) -> str:
+    """One row per model, or per value of the --group-by field; each is priced per model."""
+    groups: defaultdict[str, list[tuple[str, Counter[str]]]] = defaultdict(list)
+    for (name, model), counts in totals.items():
+        groups[name].append((model, counts))
+    rows = [[label, *COLUMNS.values(), "cost"]]
+    rows += [row(printable(name), groups[name], rates) for name in sorted(groups)]
+    rows.append(row("total", [(model, counts) for (_, model), counts in totals.items()], rates))
     heading = f"Prices as of {rates.as_of}, costs in {printable(rates.currency)}"
     return "\n".join([heading, *table(rows)])
 
@@ -223,6 +253,15 @@ def budget(value: str) -> Decimal:
     if not -30 <= amount.adjusted() <= 30:
         raise argparse.ArgumentTypeError("is out of range")
     return amount
+
+
+def field_name(name: str) -> str:
+    parts = name.split(".")
+    if "" in parts:
+        raise argparse.ArgumentTypeError("must be a field name such as metadata.team")
+    if PROMPTS.intersection(parts):
+        raise argparse.ArgumentTypeError(f"{name} can hold prompts, which are never printed")
+    return name
 
 
 def read_rates(parser: argparse.ArgumentParser, path: Path) -> Rates:
@@ -281,37 +320,47 @@ def main(argv: list[str] | None = None) -> int:
         help="exit with status 3 if the total is above AMOUNT, in the rate card's currency",
     )
     parser.add_argument(
+        "--group-by",
+        type=field_name,
+        metavar="FIELD",
+        help="one row per value of FIELD instead of per model, with the values printed as row "
+        "names; dots reach into objects",
+    )
+    parser.add_argument(
         "--version", action="version", version=version("isumitjha-llm-cost-calculator")
     )
     args = parser.parse_args(argv)
     if not args.files and sys.stdin.isatty():
         parser.error("give a file, or pipe usage records to stdin")
     rates = read_rates(parser, args.rates)
-    totals: defaultdict[str, Counter[str]] = defaultdict(Counter)
+    totals: defaultdict[tuple[str, str], Counter[str]] = defaultdict(Counter)
     for name in args.files or ["-"]:
         try:
             if name == "-":
-                tally("<stdin>", sys.stdin.buffer, totals)
+                tally("<stdin>", sys.stdin.buffer, totals, args.group_by)
             else:
                 with open(name, "rb") as file:
-                    tally(name, file, totals)
+                    tally(name, file, totals, args.group_by)
         except OSError as exc:
             parser.exit(2, f"llm-cost: cannot read {name}: {exc.strerror}\n")
         except InvalidRecord as exc:
             parser.exit(2, f"llm-cost: {exc}\n")
     if not totals:
         parser.exit(2, "llm-cost: the input has no usage records\n")
+    models: defaultdict[str, Counter[str]] = defaultdict(Counter)
+    for (_, model), counts in totals.items():
+        models[model].update(counts)
     problems = [
         problem
-        for model, counts in sorted(totals.items())
+        for model, counts in sorted(models.items())
         for problem in unpriced(args.rates, model, counts, rates)
     ]
     for problem in problems:
         print(f"llm-cost: {problem}", file=sys.stderr)
     if problems:
         return 1
-    status = show(report(totals, rates))
-    total = cost(totals.items(), rates)
+    status = show(report(totals, rates, args.group_by or "model"))
+    total = cost(models.items(), rates)
     if args.max_cost is not None and total > args.max_cost:
         currency = printable(rates.currency)
         shown = money(total)

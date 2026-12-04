@@ -416,3 +416,65 @@ def test_max_cost_follows_the_report_even_when_stdout_is_closed():
 def test_max_cost_must_be_an_amount(capsys, budget, problem):
     code, out, err = run(capsys, "--rates", RATES, "--max-cost", budget, *USAGE)
     assert (code, out) == (2, "") and f"--max-cost: {problem}" in err
+
+
+def test_group_by_prices_each_row_per_model(tmp_path, capsys):
+    records = [
+        ("example-small", 500_000, {"team": "search"}),
+        ("example-large", 100_000, {"team": "search"}),
+        ("example-small", 2_000_000, {"team": 7}),
+        ("example-small", 1_000_000, {"team": "7"}),
+        ("example-small", 250_000, None),
+    ]
+    lines = "".join(
+        json.dumps({"model": model, "usage": {"input_tokens": count}, "metadata": metadata}) + "\n"
+        for model, count, metadata in records
+    )
+    args = ["--rates", RATES, "--group-by", "metadata.team", write(tmp_path, "usage.jsonl", lines)]
+    code, out, err = run(capsys, *args)
+    assert (code, err) == (0, "")
+    assert out.splitlines()[1:] == [
+        "metadata.team  requests      input  cached  cache write  output    cost",
+        "(none)                1    250,000       0            0       0  0.2500",
+        "7                     2  3,000,000       0            0       0  3.0000",
+        "search                2    600,000       0            0       0  1.5000",
+        "total                 5  3,850,000       0            0       0  4.7500",
+    ]
+    assert run(capsys, *args, "--max-cost", "4.7")[0] == 3
+
+
+def test_group_by_counts_unknown_models_across_rows(tmp_path, capsys):
+    lines = json.dumps({"model": "mystery", "usage": {"input_tokens": 1}, "job": "a"}) + "\n"
+    lines += json.dumps({"model": "mystery", "usage": {"input_tokens": 1}, "job": "b"}) + "\n"
+    usage = write(tmp_path, "usage.jsonl", lines)
+    error = f"llm-cost: {RATES} has no price for model mystery (2 records)\n"
+    assert run(capsys, "--rates", RATES, "--group-by", "job", usage) == (1, "", error)
+
+
+@pytest.mark.parametrize("value", [[{"role": "user", "content": SECRET}], {"text": SECRET}, True])
+def test_group_by_only_prints_strings_and_numbers(tmp_path, capsys, value):
+    line = json.dumps({"model": "example-small", "usage": {"input_tokens": 1}, "tags": value})
+    usage = write(tmp_path, "usage.jsonl", record("example-small") + line + "\n")
+    error = f"llm-cost: {usage}:2: tags is not a string or a whole number\n"
+    assert run(capsys, "--rates", RATES, "--group-by", "tags", usage) == (2, "", error)
+
+
+def test_group_by_values_are_printed_without_control_characters(tmp_path, capsys):
+    line = json.dumps({"model": "example-small", "usage": {"input_tokens": 1}, "job": "a\u001b[2J"})
+    args = ["--rates", RATES, "--group-by", "job", write(tmp_path, "usage.jsonl", line + "\n")]
+    code, out, _ = run(capsys, *args)
+    assert code == 0 and out.splitlines()[2].startswith("a[2J ")
+
+
+@pytest.mark.parametrize(
+    ("name", "problem"),
+    [
+        ("", "must be a field name such as metadata.team"),
+        ("metadata.", "must be a field name such as metadata.team"),
+        ("instructions", "instructions can hold prompts, which are never printed"),
+        ("request.messages", "request.messages can hold prompts, which are never printed"),
+    ],
+)
+def test_group_by_needs_a_field_that_holds_no_prompts(capsys, name, problem):
+    code, out, err = run(capsys, "--rates", RATES, "--group-by", name, *USAGE)
+    assert (code, out) == (2, "") and err.endswith(f"argument --group-by: {problem}\n")
