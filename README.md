@@ -1,0 +1,116 @@
+# llm-cost-calculator
+
+[![CI](https://github.com/isumitjha/llm-cost-calculator/actions/workflows/ci.yml/badge.svg)](https://github.com/isumitjha/llm-cost-calculator/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+Find out what a batch job, a test run or last week's traffic cost, from the `usage` block that LLM API responses carry. `llm-cost` reads responses saved as JSON Lines, adds up the tokens per model and prices them with a rate card you write. It ships no prices of its own: prices change often, so you copy them into a small TOML file together with the date you did, and that date is printed on every report.
+
+## Install
+
+Requires Python 3.13+. No third-party dependencies.
+
+```sh
+uv tool install git+https://github.com/isumitjha/llm-cost-calculator
+```
+
+## Usage
+
+```console
+$ llm-cost --rates rates.toml responses.jsonl
+Prices as of 2026-01-01, costs in USD
+model          requests      input     cached  cache write     output     cost
+example-large       187    404,387    450,000      222,000    149,156  14.9001
+example-small     2,123  8,504,528  1,337,344            0    973,277  12.5314
+total             2,310  8,908,915  1,787,344      222,000  1,122,433  27.4315
+```
+
+Each line of the input is one API response, or any JSON object with `model` and `usage` at the top level. Several files are added up together; with no file, or `-`, records are read from stdin. If your logs wrap each response in an envelope, unwrap it first:
+
+```sh
+jq -c '.response.body' results.jsonl | llm-cost --rates rates.toml
+```
+
+In scripts and CI jobs, run `set -o pipefail` first: otherwise a `jq` that stops at a broken line hides its error, and `llm-cost` prices the lines before it and exits 0.
+
+`input` counts input tokens billed at the full price, `cached` counts input tokens read from a prompt cache, and `cache write` counts input tokens written to one. `output` includes reasoning tokens. Costs are computed exactly and rounded to 4 decimal places (half up) only when printed, so a row can differ from the total in the last digit.
+
+`llm-cost` never guesses a price. If the rate card has no price for a model, or for cached or cache-write tokens that a model's records have, every gap is listed and no report is printed:
+
+```console
+$ llm-cost --rates rates.toml responses.jsonl
+llm-cost: rates.toml has no price for model example-xl (12 records)
+$ echo $?
+1
+```
+
+| Exit code | Meaning |
+| --------- | ------- |
+| 0 | Every record was priced |
+| 1 | The rate card has no price for some records; the gaps are listed |
+| 2 | Invalid arguments, an unreadable or invalid rate card or input file, a line that is not a usage record, or no records at all |
+
+## Rate card
+
+```toml
+currency = "USD"
+as_of = 2026-01-01  # the day you copied the prices
+
+[models.example-small]
+input = 1
+cached_input = 0.1
+output = 4
+
+[models."example-large-1.5"]
+input = 10
+cached_input = 1
+cache_write = 20
+output = 40
+```
+
+| Key | Required | Meaning |
+| --- | -------- | ------- |
+| `currency` | yes | Printed with the report, such as `"USD"`. Nothing is converted |
+| `as_of` | yes | The date you copied the prices, unquoted |
+| `input`, `output` | yes | Price per million input or output tokens |
+| `cached_input` | when records have cached tokens | Price per million input tokens read from a prompt cache |
+| `cache_write` | when records have cache-write tokens | Price per million input tokens written to a prompt cache |
+
+Model names must match the `model` field of the records exactly. APIs often answer with a dated version of the name you asked for, so copy the name from a response. Quote names that contain dots, as above. Prices are read as exact decimals: `0.1` is one tenth, not the nearest binary fraction.
+
+Each provider publishes its per-token prices on a public pricing page. Copy the numbers for the models you use and set `as_of` to that day. If your account has its own prices, or a job ran at batch or priority rates, use a rate card with those numbers. [examples/rates.toml](examples/rates.toml) is a starting point; its models and prices are made up.
+
+## Supported records
+
+- `usage.prompt_tokens` and `usage.completion_tokens`, with cached tokens in `usage.prompt_tokens_details.cached_tokens`: OpenAI Chat Completions and the many APIs compatible with it. Embedding responses, which have no completion tokens, work too. Gateways that return other providers' responses in this shape count cache writes in `prompt_tokens` and report them in `usage.prompt_tokens_details.cache_creation_tokens` or `usage.cache_creation_input_tokens`; they are priced as cache writes.
+- `usage.input_tokens` and `usage.output_tokens`, with cache reads and writes in `usage.cache_read_input_tokens` and `usage.cache_creation_input_tokens` (Anthropic Messages), or cached tokens in `usage.input_tokens_details.cached_tokens` (OpenAI Responses). A record with cached tokens in both places is counted once, from `input_tokens_details`.
+
+Blank lines and a UTF-8 byte order mark are skipped. Any other line that is not such a record stops the run with its line number, so logs in a shape `llm-cost` does not know cannot quietly add up to zero.
+
+Only token counts are priced. Rates that depend on more than the kind of token, such as a higher price above a certain prompt length or a separate price for audio tokens, and per-request fees such as web search, are not modelled. All cache writes are priced at `cache_write`, also when the usage splits them by how long the cache lasts (as in `usage.cache_creation.ephemeral_1h_input_tokens`) and the longer one costs more.
+
+## Privacy
+
+- Only `model` and the token counts under `usage` are kept from each record. Prompts, completions and everything else on the line are never stored or printed.
+- Errors name the file and line number, never the line's content, since logs can contain prompts and secrets.
+- Model names are printed with control characters removed, so a log cannot send escape codes to your terminal.
+- Input is read one line at a time, so memory use grows with the number of models and the longest line, not with the size of the logs.
+
+## Development
+
+```sh
+uv sync
+uv run ruff check . && uv run ruff format --check . && uv run ty check
+uv run pytest
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
+
+## Roadmap
+
+- Fail a run whose total is over a budget, for CI
+- Split costs by a field such as day, job or team
+- JSON output
+
+## License
+
+[MIT](LICENSE)

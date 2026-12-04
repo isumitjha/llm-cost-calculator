@@ -1,0 +1,3 @@
+{"id":"msg_001","type":"message","role":"assistant","model":"example-large","content":[{"type":"text","text":"s3cr3t completion text"}],"stop_reason":"end_turn","usage":{"input_tokens":3105,"cache_creation_input_tokens":6000,"cache_read_input_tokens":0,"output_tokens":845}}
+
+{"id":"msg_002","type":"message","role":"assistant","model":"example-large","content":[{"type":"text","text":"s3cr3t completion text"}],"stop_reason":"end_turn","usage":{"input_tokens":214,"cache_creation_input_tokens":0,"cache_read_input_tokens":6000,"output_tokens":388}}

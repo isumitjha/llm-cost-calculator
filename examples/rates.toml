@@ -1,0 +1,19 @@
+# Example rate card. The models and prices are made up: copy this file, then replace them
+# with the models you use and the prices from your provider's pricing page.
+#
+# Prices are per million tokens. Model names must match the "model" field of your records
+# exactly. Quote names that contain dots, such as [models."example-1.5"].
+
+currency = "USD"
+as_of = 2026-01-01  # the day you copied the prices; printed with every report
+
+[models.example-small]
+input = 1
+cached_input = 0.1  # optional: cache reads
+output = 4
+
+[models.example-large]
+input = 10
+cached_input = 1
+cache_write = 20  # optional: tokens written to a prompt cache
+output = 40
