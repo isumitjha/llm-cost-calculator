@@ -10,7 +10,16 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
-from decimal import MAX_EMAX, MAX_PREC, MIN_EMIN, ROUND_HALF_UP, Context, Decimal, localcontext
+from decimal import (
+    MAX_EMAX,
+    MAX_PREC,
+    MIN_EMIN,
+    ROUND_HALF_UP,
+    Context,
+    Decimal,
+    InvalidOperation,
+    localcontext,
+)
 from importlib.metadata import version
 from pathlib import Path
 
@@ -204,6 +213,18 @@ def report(totals: dict[str, Counter[str]], rates: Rates) -> str:
     return "\n".join([heading, *table(rows)])
 
 
+def budget(value: str) -> Decimal:
+    try:
+        amount = Decimal(value)
+    except InvalidOperation:
+        amount = Decimal("NaN")
+    if not amount.is_finite() or amount < 0:
+        raise argparse.ArgumentTypeError("must be a number, 0 or more")
+    if not -30 <= amount.adjusted() <= 30:
+        raise argparse.ArgumentTypeError("is out of range")
+    return amount
+
+
 def read_rates(parser: argparse.ArgumentParser, path: Path) -> Rates:
     try:
         return load_rates(path)
@@ -238,7 +259,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Add up the token usage in JSON Lines logs of LLM API responses and price "
         "it with your own rate card. Prompts and completions are never printed.",
         epilog="Exit status: 0 when every record was priced, 1 when the rate card has no price "
-        "for some of them, 2 on errors.",
+        "for some of them, 2 on errors, 3 when the total is above --max-cost.",
     )
     parser.add_argument(
         "files",
@@ -252,6 +273,12 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         metavar="TOML",
         help="rate card with your prices per million tokens, a currency and an as_of date",
+    )
+    parser.add_argument(
+        "--max-cost",
+        type=budget,
+        metavar="AMOUNT",
+        help="exit with status 3 if the total is above AMOUNT, in the rate card's currency",
     )
     parser.add_argument(
         "--version", action="version", version=version("isumitjha-llm-cost-calculator")
@@ -283,7 +310,19 @@ def main(argv: list[str] | None = None) -> int:
         print(f"llm-cost: {problem}", file=sys.stderr)
     if problems:
         return 1
-    return show(report(totals, rates))
+    status = show(report(totals, rates))
+    total = cost(totals.items(), rates)
+    if args.max_cost is not None and total > args.max_cost:
+        currency = printable(rates.currency)
+        shown = money(total)
+        if total.quantize(DISPLAY, ROUND_HALF_UP, EXACT) <= args.max_cost:
+            shown = f"{total.normalize(EXACT):f}"  # the rounded total would not show why
+        print(
+            f"llm-cost: total {shown} {currency} is over --max-cost {args.max_cost:f} {currency}",
+            file=sys.stderr,
+        )
+        return 3
+    return status
 
 
 if __name__ == "__main__":
