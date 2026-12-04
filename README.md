@@ -43,11 +43,23 @@ $ echo $?
 1
 ```
 
+### In CI
+
+`--max-cost` fails the run when the total is above a budget, in the rate card's currency, so a test suite that suddenly uses far more tokens does not go unnoticed:
+
+```yaml
+- name: Check what the test run cost
+  run: uvx --from git+https://github.com/isumitjha/llm-cost-calculator llm-cost --rates rates.toml --max-cost 5 test-run.jsonl
+```
+
+The report is still printed, followed by a line such as `llm-cost: total 27.4315 USD is over --max-cost 20 USD`. The exact total is compared, not the rounded one; when rounding would hide the difference, the line shows the exact total.
+
 | Exit code | Meaning |
 | --------- | ------- |
 | 0 | Every record was priced |
 | 1 | The rate card has no price for some records; the gaps are listed |
 | 2 | Invalid arguments, an unreadable or invalid rate card or input file, a line that is not a usage record, or no records at all |
+| 3 | The total is above `--max-cost` |
 
 ## Rate card
 
@@ -107,7 +119,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Roadmap
 
-- Fail a run whose total is over a budget, for CI
 - Split costs by a field such as day, job or team
 - JSON output
 

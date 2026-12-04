@@ -369,3 +369,50 @@ def test_example_rate_card_is_valid():
         "example-small": {"input": 1, "cached_input": Decimal("0.1"), "output": 4},
         "example-large": {"input": 10, "cached_input": 1, "cache_write": 20, "output": 40},
     }
+
+
+@pytest.mark.parametrize(("budget", "code"), [("1", 0), ("0.2186766", 0), ("2.186765e-1", 3)])
+def test_max_cost_compares_the_exact_total(capsys, budget, code):
+    over = "llm-cost: total 0.2187 USD is over --max-cost 0.2186765 USD\n"
+    expected = (code, REPORT, over if code else "")
+    assert run(capsys, "--rates", RATES, "--max-cost", budget, *USAGE) == expected
+
+
+def test_max_cost_shows_the_exact_total_when_rounding_hides_it(tmp_path, capsys):
+    lines = record("example-small", prompt_tokens=3, prompt_tokens_details={"cached_tokens": 3})
+    args = ["--rates", RATES, "--max-cost", "1e-7", write(tmp_path, "usage.jsonl", lines)]
+    over = "llm-cost: total 0.0000003 USD is over --max-cost 0.0000001 USD\n"
+    code, _, err = run(capsys, *args)
+    assert (code, err) == (3, over)
+
+
+def test_max_cost_follows_the_report_even_when_stdout_is_closed():
+    command = [sys.executable, "-m", "llm_cost_calculator.cli", "--rates", RATES, *USAGE]
+    command += ["--max-cost", "0.1"]
+    over = "llm-cost: total 0.2187 USD is over --max-cost 0.1 USD\n"
+    done = subprocess.run(
+        command, check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60
+    )
+    assert (done.returncode, done.stdout.decode()) == (3, REPORT + over)
+    reader, writer = os.pipe()
+    os.close(reader)
+    with os.fdopen(writer, "wb") as pipe:
+        done = subprocess.run(command, check=False, stdout=pipe, stderr=subprocess.PIPE, timeout=60)
+    assert (done.returncode, done.stderr.decode()) == (3, over)
+
+
+@pytest.mark.parametrize(
+    ("budget", "problem"),
+    [
+        ("-1", "must be a number, 0 or more"),
+        ("nan", "must be a number, 0 or more"),
+        ("inf", "must be a number, 0 or more"),
+        ("ten", "must be a number, 0 or more"),
+        ("", "must be a number, 0 or more"),
+        ("1e31", "is out of range"),
+        ("1e-999999999", "is out of range"),
+    ],
+)
+def test_max_cost_must_be_an_amount(capsys, budget, problem):
+    code, out, err = run(capsys, "--rates", RATES, "--max-cost", budget, *USAGE)
+    assert (code, out) == (2, "") and f"--max-cost: {problem}" in err

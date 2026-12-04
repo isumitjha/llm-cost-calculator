@@ -4,6 +4,10 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `--max-cost AMOUNT` exits with status 3 when the total is above a budget, for CI. The report is still printed.
+
 ## [0.1.0]
 
 ### Added
