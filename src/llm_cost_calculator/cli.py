@@ -22,6 +22,7 @@ from decimal import (
 )
 from importlib.metadata import version
 from pathlib import Path
+from typing import NamedTuple
 
 PRICES = ("input", "cached_input", "cache_write", "output")
 OPTIONAL = ("cached_input", "cache_write")
@@ -46,6 +47,12 @@ class InvalidRecord(ValueError):
 
 class InvalidRates(ValueError):
     pass
+
+
+class Row(NamedTuple):
+    name: str
+    counts: Counter[str]
+    cost: Decimal
 
 
 @dataclass(frozen=True)
@@ -226,21 +233,45 @@ def table(rows: list[list[str]]) -> list[str]:
     ]
 
 
-def row(name: str, totals: list[tuple[str, Counter[str]]], rates: Rates) -> list[str]:
+def row(name: str, totals: list[tuple[str, Counter[str]]], rates: Rates) -> Row:
     counts = sum((model_counts for _, model_counts in totals), Counter())
-    return [name, *(f"{counts[key]:,}" for key in COLUMNS), money(cost(totals, rates))]
+    return Row(name, counts, cost(totals, rates))
 
 
-def report(totals: dict[tuple[str, str], Counter[str]], rates: Rates, label: str) -> str:
-    """One row per model, or per value of the --group-by field; each is priced per model."""
+def summary(totals: dict[tuple[str, str], Counter[str]], rates: Rates) -> tuple[list[Row], Row]:
+    """One row per model, or per value of the --group-by field, each priced per model; the total."""
     groups: defaultdict[str, list[tuple[str, Counter[str]]]] = defaultdict(list)
     for (name, model), counts in totals.items():
         groups[name].append((model, counts))
-    rows = [[label, *COLUMNS.values(), "cost"]]
-    rows += [row(printable(name), groups[name], rates) for name in sorted(groups)]
-    rows.append(row("total", [(model, counts) for (_, model), counts in totals.items()], rates))
+    rows = [row(name, groups[name], rates) for name in sorted(groups)]
+    return rows, row("total", [(model, counts) for (_, model), counts in totals.items()], rates)
+
+
+def report(rows: list[Row], total: Row, rates: Rates, label: str) -> str:
+    cells = [[label, *COLUMNS.values(), "cost"]]
+    for name, counts, amount in [*rows, total]:
+        cells.append([printable(name), *(f"{counts[key]:,}" for key in COLUMNS), money(amount)])
     heading = f"Prices as of {rates.as_of}, costs in {printable(rates.currency)}"
-    return "\n".join([heading, *table(rows)])
+    return "\n".join([heading, *table(cells)])
+
+
+def fields(entry: Row) -> dict[str, int | str]:
+    # A string keeps the cost exact; JSON readers would turn a number into a binary float.
+    exact = f"{entry.cost.normalize(EXACT):f}"
+    return {**{key: entry.counts[key] for key in COLUMNS}, "cost": exact}
+
+
+def report_json(rows: list[Row], total: Row, rates: Rates, label: str) -> str:
+    return json.dumps(
+        {
+            "as_of": rates.as_of.isoformat(),
+            "currency": rates.currency,
+            "group_by": label,
+            "rows": [{"name": entry.name, **fields(entry)} for entry in rows],
+            "total": fields(total),
+        },
+        indent=2,
+    )
 
 
 def budget(value: str) -> Decimal:
@@ -327,6 +358,9 @@ def main(argv: list[str] | None = None) -> int:
         "names; dots reach into objects",
     )
     parser.add_argument(
+        "--json", action="store_true", help="print the report as JSON, with exact costs"
+    )
+    parser.add_argument(
         "--version", action="version", version=version("isumitjha-llm-cost-calculator")
     )
     args = parser.parse_args(argv)
@@ -359,13 +393,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"llm-cost: {problem}", file=sys.stderr)
     if problems:
         return 1
-    status = show(report(totals, rates, args.group_by or "model"))
-    total = cost(models.items(), rates)
-    if args.max_cost is not None and total > args.max_cost:
+    rows, total = summary(totals, rates)
+    render = report_json if args.json else report
+    status = show(render(rows, total, rates, args.group_by or "model"))
+    if args.max_cost is not None and total.cost > args.max_cost:
         currency = printable(rates.currency)
-        shown = money(total)
-        if total.quantize(DISPLAY, ROUND_HALF_UP, EXACT) <= args.max_cost:
-            shown = f"{total.normalize(EXACT):f}"  # the rounded total would not show why
+        shown = money(total.cost)
+        if total.cost.quantize(DISPLAY, ROUND_HALF_UP, EXACT) <= args.max_cost:
+            shown = f"{total.cost.normalize(EXACT):f}"  # the rounded total would not show why
         print(
             f"llm-cost: total {shown} {currency} is over --max-cost {args.max_cost:f} {currency}",
             file=sys.stderr,
