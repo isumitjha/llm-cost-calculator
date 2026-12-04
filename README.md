@@ -43,6 +43,24 @@ $ echo $?
 1
 ```
 
+### Splitting the cost
+
+`--group-by FIELD` prints one row per value of a field in the records instead of one per model. A dotted name reads a field inside an object, such as `metadata.job`, and records without the field, or with `null` in it, are counted under `(none)`. Each row is still priced per model, so the total does not change. Chat completion responses carry a Unix timestamp in `created`; to see what each day cost, add a `day` field with `jq` first:
+
+```console
+$ jq -c 'if .created then .day = (.created | strftime("%Y-%m-%d")) else . end' responses.jsonl | llm-cost --rates rates.toml --group-by day
+Prices as of 2026-01-01, costs in USD
+day         requests      input     cached  cache write   output     cost
+2026-11-24       680  2,742,920    450,560            0  321,195   4.0728
+2026-11-25       735  2,923,703    445,440            0  351,373   4.3737
+2026-11-26       702  2,808,965    453,632            0  324,751   4.1533
+total          2,117  8,475,588  1,349,632            0  997,319  12.5998
+```
+
+Records without `created` are counted under `(none)`. In scripts, run `set -o pipefail` first so that an error in `jq` is not hidden.
+
+The values of the field are printed as row names, so pick one that is safe to share. Only strings and whole numbers are used: a field that holds an object or a list stops the run instead of being printed, and fields that hold the prompt in common API shapes (`input`, `instructions`, `messages`, `prompt`, `system`) are refused. Values are compared as text, so `7` and `"7"` share a row, as do a missing field and the string `"(none)"`; a value `total` gets a row of its own above the total, which is always the last row.
+
 ### In CI
 
 `--max-cost` fails the run when the total is above a budget, in the rate card's currency, so a test suite that suddenly uses far more tokens does not go unnoticed:
@@ -102,10 +120,11 @@ Only token counts are priced. Rates that depend on more than the kind of token, 
 
 ## Privacy
 
-- Only `model` and the token counts under `usage` are kept from each record. Prompts, completions and everything else on the line are never stored or printed.
+- Only `model`, the token counts under `usage` and the value of the `--group-by` field are kept from each record. Everything else on the line, such as prompts and completions, is never stored or printed.
 - Errors name the file and line number, never the line's content, since logs can contain prompts and secrets.
-- Model names are printed with control characters removed, so a log cannot send escape codes to your terminal.
-- Input is read one line at a time, so memory use grows with the number of models and the longest line, not with the size of the logs.
+- The values of the field passed to `--group-by` are printed, whatever text they hold. Objects, lists and fields that hold the prompt in common API shapes are refused.
+- Model names and `--group-by` values are printed with control characters removed, so a log cannot send escape codes to your terminal.
+- Input is read one line at a time, so memory use grows with the number of models and rows and with the longest line, not with the size of the logs.
 
 ## Development
 
@@ -119,7 +138,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Roadmap
 
-- Split costs by a field such as day, job or team
 - JSON output
 
 ## License
