@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "isumitjha-llm-cost-calculator"
-version = "0.1.0"
+version = "0.2.0"
 description = "Price the token usage in LLM API logs with your own dated rate card"
 readme = "README.md"
 requires-python = ">=3.13"
